@@ -18,6 +18,9 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { signInWithEmailAndPassword } from "firebase/auth";
 import { auth } from "../firebaseConfig";
 
+// Expo Push Utility
+import { generateAndSaveExpoPushToken } from "../utils/expoPushToken";
+
 const Signin: React.FC = () => {
   const router = useRouter();
 
@@ -45,6 +48,12 @@ const Signin: React.FC = () => {
         password,
       );
       const user = userCredential.user;
+
+      // Generate and save this device's Expo push token after sign-in.
+      const freshToken = await generateAndSaveExpoPushToken();
+      if (!freshToken) {
+        console.log("Expo push token generation failed on Sign In");
+      }
 
       setLoading(false);
       console.log("Logged in user UID:", user.uid);

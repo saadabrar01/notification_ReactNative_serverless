@@ -1,4 +1,13 @@
 import { useRouter } from "expo-router";
+import {
+  Eye,
+  EyeOff,
+  Lock,
+  Mail,
+  MapPin,
+  User,
+  UserPlus,
+} from "lucide-react-native";
 import React, { useState } from "react";
 import {
   ActivityIndicator,
@@ -11,28 +20,21 @@ import {
   ViewStyle,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-// FIXED: MapPin icon add kiya address field ke liye
-import {
-  Eye,
-  EyeOff,
-  Lock,
-  Mail,
-  MapPin,
-  User,
-  UserPlus,
-} from "lucide-react-native";
 
 // Firebase Imports
 import { createUserWithEmailAndPassword } from "firebase/auth";
 import { doc, setDoc } from "firebase/firestore";
-import { auth, db } from "../firebaseConfig"; // Apne folder structure ke hisab se path check kar leina
+import { auth, db } from "../firebaseConfig";
+
+// Expo Push Utility
+import { generateAndSaveExpoPushToken } from "../utils/expoPushToken";
 
 const SignUp: React.FC = () => {
   const router = useRouter();
 
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
-  const [address, setAddress] = useState(""); // FIXED: Address state add kar di
+  const [address, setAddress] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
 
@@ -43,7 +45,6 @@ const SignUp: React.FC = () => {
   const handleSubmit = async () => {
     setError("");
 
-    // FIXED: Form validation me address ko bhi check kiya
     if (!name || !email || !address || !password || !confirmPassword) {
       setError("Please fill in all fields.");
       return;
@@ -70,14 +71,21 @@ const SignUp: React.FC = () => {
       );
       const user = userCredential.user;
 
-      // 2. Auth se mili unique UID ke base par Firestore me user data save karna
-      await setDoc(doc(db, "users", user.uid), {
+      // 2. Firestore me user data save karna (pehle bina token ke)
+      const userRef = doc(db, "users", user.uid);
+      await setDoc(userRef, {
         uid: user.uid,
         name: name,
         email: email,
         address: address,
         createdAt: new Date().toISOString(),
       });
+
+      // 3. Generate and save this device's Expo push token.
+      const expoPushToken = await generateAndSaveExpoPushToken();
+      if (!expoPushToken) {
+        console.log("Expo push token generation failed on Sign Up");
+      }
 
       setLoading(false);
       alert("Account Created Successfully!");
@@ -86,7 +94,6 @@ const SignUp: React.FC = () => {
       router.replace("/Signin");
     } catch (err: any) {
       setLoading(false);
-      // Firebase standard authentication errors handle karna
       if (err.code === "auth/email-already-in-use") {
         setError("This email address is already registered.");
       } else if (err.code === "auth/invalid-email") {
@@ -148,7 +155,7 @@ const SignUp: React.FC = () => {
             />
           </View>
 
-          {/* FIXED: New Address Input Field */}
+          {/* Address Input Field */}
           <Text style={styles.label}>Address</Text>
           <View style={styles.inputContainer}>
             <MapPin size={20} color="#94a3b8" style={styles.inputIcon} />

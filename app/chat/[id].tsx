@@ -1,4 +1,15 @@
-import React, { useState } from "react";
+import { useLocalSearchParams, useRouter } from "expo-router";
+import {
+  addDoc,
+  collection,
+  doc,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+} from "firebase/firestore";
+import { ArrowLeft, Paperclip, Send, Smile, User } from "lucide-react-native";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   FlatList,
   KeyboardAvoidingView,
@@ -12,56 +23,114 @@ import {
   ViewStyle,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-// FIXED: Expo Router ke hooks dynamic routing parameters read karne ke liye
-import { useLocalSearchParams, useRouter } from "expo-router";
-import { ArrowLeft, Paperclip, Send, Smile, User } from "lucide-react-native";
 
-const dummyMessages = [
-  { id: "1", text: "AoA, kya haal hai?", isMe: false, time: "12:00 PM" },
-  {
-    id: "2",
-    text: "WaSalam, ma theek hoon. Aap batao?",
-    isMe: true,
-    time: "12:01 PM",
-  },
-  {
-    id: "3",
-    text: "App ka .tsx UI design kaisa lag raha hai?",
-    isMe: false,
-    time: "12:02 PM",
-  },
-  {
-    id: "4",
-    text: "Zabardast! Ekdum clean aur component structure perfect hai. 🚀",
-    isMe: true,
-    time: "12:03 PM",
-  },
-];
+import { auth, db } from "../../firebaseConfig";
+import { ExpoPushNotificationService } from "../../utils/ExpoPushNotificationService";
+
+type ChatMessage = {
+  id: string;
+  text: string;
+  isMe: boolean;
+  time: string;
+};
+
+const formatTime = (timestamp: number) =>
+  new Date(timestamp).toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 
 const ChatDetail: React.FC = () => {
   const router = useRouter();
-
-  // FIXED: Yeh hook automatic pichli screen se "id" aur "name" nikal lega
   const { id, name } = useLocalSearchParams<{ id: string; name: string }>();
+  const currentUserId = auth.currentUser?.uid;
+  const conversationId = useMemo(() => {
+    if (!currentUserId || !id) return null;
+    return [currentUserId, id].sort().join("_");
+  }, [currentUserId, id]);
 
   const [message, setMessage] = useState("");
-  const [messages, setMessages] = useState(dummyMessages);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [receiverUserDoc, setReceiverUserDoc] = useState<{
+    name?: string;
+    expoPushToken?: string;
+  } | null>(null);
 
-  const handleSendMessage = () => {
-    if (message.trim() === "") return;
+  useEffect(() => {
+    if (!id) return;
 
-    const newMessage = {
-      id: Date.now().toString(),
-      text: message,
-      isMe: true,
-      time: new Date().toLocaleTimeString([], {
-        hour: "2-digit",
-        minute: "2-digit",
-      }),
-    };
+    return onSnapshot(
+      doc(db, "users", id),
+      (snapshot) => {
+        if (snapshot.exists()) {
+          setReceiverUserDoc(snapshot.data());
+        }
+      },
+      (error) => console.error("Unable to load receiver:", error),
+    );
+  }, [id]);
 
-    setMessages([...messages, newMessage]);
-    setMessage("");
+  useEffect(() => {
+    if (!conversationId || !currentUserId) {
+      setMessages([]);
+      return;
+    }
+
+    const messagesQuery = query(
+      collection(db, "chats", conversationId, "messages"),
+      orderBy("createdAtMillis", "asc"),
+    );
+
+    return onSnapshot(
+      messagesQuery,
+      (snapshot) => {
+        setMessages(
+          snapshot.docs.map((messageDoc) => {
+            const data = messageDoc.data();
+            const createdAtMillis = data.createdAtMillis || Date.now();
+            return {
+              id: messageDoc.id,
+              text: data.text || "",
+              isMe: data.senderId === currentUserId,
+              time: formatTime(createdAtMillis),
+            };
+          }),
+        );
+      },
+      (error) => console.error("Unable to load chat messages:", error),
+    );
+  }, [conversationId, currentUserId]);
+
+  const handleSendMessage = async () => {
+    const textMessage = message.trim();
+    if (!textMessage || !conversationId || !currentUserId) return;
+
+    try {
+      await addDoc(collection(db, "chats", conversationId, "messages"), {
+        text: textMessage,
+        senderId: currentUserId,
+        recipientId: id,
+        createdAt: serverTimestamp(),
+        createdAtMillis: Date.now(),
+      });
+      setMessage("");
+
+      const receiverToken = receiverUserDoc?.expoPushToken;
+      if (!receiverToken) {
+        console.log("Receiver has not enabled Expo notifications yet.");
+        return;
+      }
+
+      await ExpoPushNotificationService.sendPushNotification(
+        receiverToken,
+        auth.currentUser?.email || "Someone",
+        textMessage,
+        conversationId,
+      );
+      console.log("Expo test notification queued successfully.");
+    } catch (error) {
+      console.error("Unable to send message or notification:", error);
+    }
   };
 
   return (
@@ -71,35 +140,28 @@ const ChatDetail: React.FC = () => {
         style={styles.innerContainer}
         keyboardVerticalOffset={Platform.OS === "ios" ? 0 : 20}
       >
-        {/* Header Bar */}
         <View style={styles.header}>
           <View style={styles.headerLeft}>
-            <TouchableOpacity
-              onPress={() => router.back()}
-              style={styles.backButton}
-            >
+            <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
               <ArrowLeft size={24} color="#334155" />
             </TouchableOpacity>
-
             <View style={styles.avatar}>
               <User size={20} color="#ffffff" />
             </View>
-
             <View>
-              {/* FIXED: Dynamic Name display jo click kiye gaye user ka hoga */}
               <Text style={styles.userName} numberOfLines={1}>
-                {name || "User Chat"}
+                {receiverUserDoc?.name || name || "User Chat"}
               </Text>
-              <Text style={styles.onlineStatus}>Online (ID: {id})</Text>
+              <Text style={styles.onlineStatus}>Chat</Text>
             </View>
           </View>
         </View>
 
-        {/* Messages Chat Area */}
         <FlatList
           data={messages}
           keyExtractor={(item) => item.id}
           contentContainerStyle={styles.messagesList}
+          ListEmptyComponent={<Text style={styles.emptyText}>No messages yet.</Text>}
           renderItem={({ item }) => (
             <View
               style={[
@@ -107,18 +169,8 @@ const ChatDetail: React.FC = () => {
                 item.isMe ? styles.myMessageRow : styles.theirMessageRow,
               ]}
             >
-              <View
-                style={[
-                  styles.bubble,
-                  item.isMe ? styles.myBubble : styles.theirBubble,
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.messageText,
-                    item.isMe ? styles.myText : styles.theirText,
-                  ]}
-                >
+              <View style={[styles.bubble, item.isMe ? styles.myBubble : styles.theirBubble]}>
+                <Text style={[styles.messageText, item.isMe ? styles.myText : styles.theirText]}>
                   {item.text}
                 </Text>
               </View>
@@ -127,12 +179,10 @@ const ChatDetail: React.FC = () => {
           )}
         />
 
-        {/* Input Bar */}
         <View style={styles.inputBar}>
           <TouchableOpacity style={styles.iconButton}>
             <Paperclip size={22} color="#94a3b8" />
           </TouchableOpacity>
-
           <View style={styles.inputWrapper}>
             <TextInput
               style={styles.input}
@@ -146,11 +196,7 @@ const ChatDetail: React.FC = () => {
               <Smile size={22} color="#94a3b8" />
             </TouchableOpacity>
           </View>
-
-          <TouchableOpacity
-            style={styles.sendButton}
-            onPress={handleSendMessage}
-          >
+          <TouchableOpacity style={styles.sendButton} onPress={handleSendMessage}>
             <Send size={18} color="#ffffff" />
           </TouchableOpacity>
         </View>
@@ -185,28 +231,14 @@ const styles = StyleSheet.create({
     marginRight: 12,
   } as ViewStyle,
   userName: { fontSize: 16, fontWeight: "600", color: "#1e293b" } as TextStyle,
-  onlineStatus: {
-    fontSize: 12,
-    color: "#22c55e",
-    fontWeight: "500",
-    marginTop: 1,
-  } as TextStyle,
-  messagesList: { padding: 16, rowGap: 16 } as ViewStyle,
+  onlineStatus: { fontSize: 12, color: "#22c55e", fontWeight: "500", marginTop: 1 } as TextStyle,
+  messagesList: { padding: 16, rowGap: 16, flexGrow: 1 } as ViewStyle,
+  emptyText: { color: "#94a3b8", textAlign: "center", marginTop: 24 } as TextStyle,
   messageRow: { maxWidth: "75%", flexDirection: "column" } as ViewStyle,
   myMessageRow: { alignSelf: "flex-end", alignItems: "flex-end" } as ViewStyle,
-  theirMessageRow: {
-    alignSelf: "flex-start",
-    alignItems: "flex-start",
-  } as ViewStyle,
-  bubble: {
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 16,
-  } as ViewStyle,
-  myBubble: {
-    backgroundColor: "#2563eb",
-    borderBottomRightRadius: 2,
-  } as ViewStyle,
+  theirMessageRow: { alignSelf: "flex-start", alignItems: "flex-start" } as ViewStyle,
+  bubble: { paddingHorizontal: 14, paddingVertical: 10, borderRadius: 16 } as ViewStyle,
+  myBubble: { backgroundColor: "#2563eb", borderBottomRightRadius: 2 } as ViewStyle,
   theirBubble: {
     backgroundColor: "#ffffff",
     borderBottomLeftRadius: 2,
@@ -216,12 +248,7 @@ const styles = StyleSheet.create({
   messageText: { fontSize: 15, lineHeight: 20 } as TextStyle,
   myText: { color: "#ffffff" } as TextStyle,
   theirText: { color: "#334155" } as TextStyle,
-  timeText: {
-    fontSize: 10,
-    color: "#94a3b8",
-    marginTop: 4,
-    paddingHorizontal: 4,
-  } as TextStyle,
+  timeText: { fontSize: 10, color: "#94a3b8", marginTop: 4, paddingHorizontal: 4 } as TextStyle,
   inputBar: {
     paddingHorizontal: 12,
     paddingVertical: 10,
@@ -243,12 +270,7 @@ const styles = StyleSheet.create({
     minHeight: 40,
     maxHeight: 100,
   } as ViewStyle,
-  input: {
-    flex: 1,
-    fontSize: 15,
-    color: "#334155",
-    paddingVertical: 8,
-  } as TextStyle,
+  input: { flex: 1, fontSize: 15, color: "#334155", paddingVertical: 8 } as TextStyle,
   inlineIconButton: { padding: 4, marginLeft: 4 } as ViewStyle,
   sendButton: {
     width: 40,
